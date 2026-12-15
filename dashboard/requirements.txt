@@ -1,19 +1,34 @@
-streamlit
-pandas
-numpy
-lightgbm==4.3.0
-joblib
-matplotlib
-shap
-scikit-learn
-anthropic
-python-dotenv
-optbinning
+# requirements.txt para dashboard/ (Streamlit Cloud)
+# Versiones tomadas del entorno local E:\conda-envs\credit-risk (Python 3.11.15)
+# Desplegar en Streamlit Cloud con Python 3.11
+
+streamlit==1.57.0
+pandas==2.3.3
+numpy==2.4.4
+scikit-learn==1.8.0
+joblib==1.5.3
+lightgbm==4.6.0
+shap==0.51.0
+matplotlib==3.10.8
+
+# Scorecard WoE (scorecard_woe.pkl). ortools 9.11 exige protobuf 5.26.1 exacto
+optbinning==0.21.0
+ortools==9.11.4210
+protobuf==5.26.1
+
+# RAG (ChromaDB + embeddings)
 chromadb==1.5.9
 sentence-transformers==5.5.0
+
+# Cargador de documentos (document_loader.py)
 python-docx==1.2.0
-openpyxl
-pymupdf
+openpyxl==3.1.5
+pdfplumber==0.11.11
+
+# Agentes y LLM
+anthropic==0.100.0
 langgraph==1.2.0
-langchain-anthropic==1.4.3
 langchain-core==1.4.0
+langchain-anthropic==1.4.3
+
+python-dotenv==1.2.2
