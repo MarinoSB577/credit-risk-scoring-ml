@@ -23,7 +23,7 @@ sentence-transformers==5.5.0
 # Cargador de documentos (document_loader.py)
 python-docx==1.2.0
 openpyxl==3.1.5
-pdfplumber==0.11.11
+pdfplumber==0.11.10
 
 # Agentes y LLM
 anthropic==0.100.0
