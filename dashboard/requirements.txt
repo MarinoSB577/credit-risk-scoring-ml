@@ -10,6 +10,7 @@ joblib==1.5.3
 lightgbm==4.6.0
 shap==0.51.0
 matplotlib==3.10.8
+plotly==5.24.1
 Pillow==12.3.0
 
 # Scorecard WoE (scorecard_woe.pkl). ortools 9.11 exige protobuf 5.26.1 exacto

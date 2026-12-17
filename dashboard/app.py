@@ -8,6 +8,7 @@ import os
 import sys
 import json
 import matplotlib.pyplot as plt
+import plotly.express as px
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -464,11 +465,29 @@ INSTRUCCIONES:
     )
     client  = anthropic.Anthropic(api_key=api_key)
     message = client.messages.create(
-        model      = "claude-sonnet-4-20250514",
-        max_tokens = 500,
+        model      = "claude-sonnet-5-5",
+        max_tokens = 1500,
         messages   = [{"role": "user", "content": prompt}]
     )
-    return message.content[0].text
+
+    print("\n=== DIAGNÓSTICO ANTHROPIC ===")
+    print("Modelo:", message.model)
+    print("Motivo de finalización:", message.stop_reason)
+    print("Tokens de entrada:", message.usage.input_tokens)
+    print("Tokens de salida:", message.usage.output_tokens)
+    print("Tipos de bloques:", [b.type for b in message.content])
+    print("============================\n")
+
+    textos = [
+        bloque.text
+        for bloque in message.content
+        if bloque.type == "text"
+    ]
+
+    if textos:
+        return "\n\n".join(textos)
+
+    return "El agente no devolvió una explicación en texto."
 
 
 # ─────────────────────────────────────────────
@@ -622,26 +641,41 @@ with tab2:
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("Distribución del Target")
-            target_counts = df["TARGET"].value_counts()
-            fig, ax = plt.subplots()
-            ax.pie(
-                target_counts,
-                labels=["Sin mora", "Con mora"],
-                autopct="%1.1f%%",
-                colors=["#2ecc71", "#e74c3c"]
+            target_counts = df["TARGET"].value_counts().sort_index()
+            target_labels = target_counts.index.map({
+                0: "Sin mora",
+                1: "Con mora"
+            })
+            fig = px.pie(
+                values=target_counts.values,
+                names=target_labels,
+                hole=0.35,
+                color_discrete_sequence=["#2ecc71", "#e74c3c"]
             )
-            st.pyplot(fig)
+            fig.update_traces(textposition="inside", textinfo="label+percent")
+            fig.update_layout(
+                showlegend=True,
+                margin=dict(t=20, b=20, l=20, r=20)
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
         with col2:
             st.subheader("Distribución de Ingresos")
-            fig, ax = plt.subplots()
-            ax.hist(
-                df["AMT_INCOME_TOTAL"].clip(upper=500000),
-                bins=50, color="#3498db", alpha=0.7
+            ingresos = df["AMT_INCOME_TOTAL"].clip(upper=500000)
+            fig = px.histogram(
+                x=ingresos,
+                nbins=50,
+                labels={
+                    "x": "Ingreso anual ($)",
+                    "y": "Frecuencia"
+                },
+                color_discrete_sequence=["#3498db"]
             )
-            ax.set_xlabel("Ingreso anual ($)")
-            ax.set_ylabel("Frecuencia")
-            st.pyplot(fig)
+            fig.update_traces(opacity=0.75)
+            fig.update_layout(
+                margin=dict(t=20, b=20, l=20, r=20)
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
     except Exception as e:
         st.warning(f"No se pudieron cargar los datos de referencia: {str(e)}")
@@ -857,16 +891,40 @@ with tab4:
                     )[:5]
 
                 st.subheader("📊 Variables que determinaron la decisión")
-                fig, ax = plt.subplots(figsize=(8, 3))
-                feats  = [get_feature_name(x[0]) for x in shap_df]
-                vals   = [x[1] for x in shap_df]
-                colors = ["#e74c3c" if v > 0 else "#2ecc71" for v in vals]
-                ax.barh(feats[::-1], vals[::-1], color=colors[::-1])
-                ax.axvline(x=0, color="black", linewidth=0.8)
-                ax.set_xlabel("Contribución SHAP (+ aumenta riesgo, - reduce riesgo)")
-                ax.set_title("Importancia de variables en esta solicitud")
-                plt.tight_layout()
-                st.pyplot(fig)
+                feats = [get_feature_name(x[0]) for x in shap_df]
+                vals = [x[1] for x in shap_df]
+                shap_plot_df = pd.DataFrame({
+                    "Variable": feats,
+                    "Contribución SHAP": vals,
+                    "Impacto": [
+                        "Aumenta riesgo" if v > 0 else "Reduce riesgo"
+                        for v in vals
+                    ]
+                })
+                fig = px.bar(
+                    shap_plot_df,
+                    x="Contribución SHAP",
+                    y="Variable",
+                    orientation="h",
+                    color="Impacto",
+                    color_discrete_map={
+                        "Aumenta riesgo": "#e74c3c",
+                        "Reduce riesgo": "#2ecc71"
+                    }
+                )
+                fig.update_layout(
+                    title="Importancia de variables en esta solicitud",
+                    xaxis_title="Contribución SHAP (+ aumenta riesgo, - reduce riesgo)",
+                    yaxis_title="",
+                    yaxis={
+                        "categoryorder": "array",
+                        "categoryarray": feats[::-1]
+                    },
+                    margin=dict(t=50, b=40, l=20, r=20),
+                    legend_title=""
+                )
+                fig.add_vline(x=0, line_color="black", line_width=1)
+                st.plotly_chart(fig, use_container_width=True)
 
                 st.divider()
 
@@ -1001,8 +1059,8 @@ INSTRUCCIONES:
                     client = anthropic.Anthropic(api_key=api_key)
 
                     respuesta = client.messages.create(
-                        model      = "claude-sonnet-4-20250514",
-                        max_tokens = 400,
+                        model      = "claude-sonnet-5-5",
+                        max_tokens = 1500,
                         system     = system_prompt,
                         messages   = mensajes_api
                     )
