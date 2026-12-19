@@ -381,11 +381,50 @@ def inicializar_crm(force_reset: bool = False) -> None:
     con.execute("PRAGMA foreign_keys = ON")
     cur = con.cursor()
 
+    
     # Crear tablas e índices (idempotente)
     for ddl in _DDL:
         cur.execute(ddl)
+
     for idx in _INDICES:
         cur.execute(idx)
+
+    # Tabla para acciones del agente que requieren aprobación humana
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS acciones_pendientes (
+            id_accion TEXT PRIMARY KEY,
+            cliente_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            args_json TEXT NOT NULL,
+            razonamiento TEXT,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (
+                    status IN (
+                        'pending',
+                        'executing',
+                        'executed',
+                        'cancelled',
+                        'failed'
+                    )
+                 ),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            result_json TEXT,
+            error TEXT,
+            FOREIGN KEY (cliente_id) REFERENCES clientes(cliente_id)
+        )
+    """)
+
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_acciones_pendientes_status
+        ON acciones_pendientes(status)
+    """)
+
+    cur.execute("""
+        CREATE INDEX IF NOT EXISTS idx_acciones_pendientes_cliente
+        ON acciones_pendientes(cliente_id)
+    """)
+
     con.commit()
 
     if force_reset:

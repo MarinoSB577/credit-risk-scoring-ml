@@ -2,6 +2,8 @@
 data/raw/
 data/processed/
 
+src/crm/cobranza_crm.db
+
 # Jupyter checkpoints
 .ipynb_checkpoints/
 
@@ -25,3 +27,4 @@ Thumbs.db
 *.pem
 secrets.json
 .envmlruns/
+

@@ -110,7 +110,7 @@ def clasificar_pregunta_claude(pregunta: str,
     try:
         cliente = anthropic.Anthropic(api_key=api_key)
         resp = cliente.messages.create(
-            model      = "claude-sonnet-4-20250514",
+            model      = "claude-sonnet-5-5",
             max_tokens = 10,
             messages   = [{
                 "role"   : "user",
@@ -123,15 +123,25 @@ Opciones: originacion, cobranza, ambos
 
 Pregunta: {pregunta}
 
+
 Responde SOLO con una palabra."""
             }]
         )
-        tipo = resp.content[0].text.strip().lower()
+
+        bloques_texto = [
+            bloque.text
+            for bloque in resp.content
+            if getattr(bloque, "type", None) == "text"
+        ]
+
+        tipo = "\n".join(bloques_texto).strip().lower()
+
         if tipo not in {'originacion', 'cobranza', 'ambos'}:
             return 'ambos'
         return tipo
     except Exception:
         return 'ambos'
+
 
 
 def generar_reporte_ejecutivo(pregunta: str,
@@ -170,7 +180,7 @@ DATOS DE COBRANZA (EWS):
     try:
         cliente = anthropic.Anthropic(api_key=api_key)
         resp = cliente.messages.create(
-            model      = "claude-sonnet-4-20250514",
+            model      = "claude-sonnet-5-5",
             max_tokens = 600,
             system     = """Eres el Agente Ejecutivo de Riesgo Crediticio.
 Generas reportes ejecutivos concisos para la Dirección General
@@ -184,6 +194,7 @@ de una institución financiera mexicana.
                 "role"   : "user",
                 "content": f"""PREGUNTA: {pregunta}
 
+
 DATOS:
 {'='*50}
 {contexto}
@@ -192,7 +203,20 @@ DATOS:
 Genera el reporte ejecutivo."""
             }]
         )
-        return resp.content[0].text
+
+        bloques_texto = [
+            bloque.text
+            for bloque in resp.content
+            if getattr(bloque, "type", None) == "text"
+        ]
+
+        texto_respuesta = "\n".join(bloques_texto).strip()
+
+        if not texto_respuesta:
+            raise ValueError("Claude no devolvió contenido de texto.")
+
+        return texto_respuesta
+
     except Exception as e:
         return f"Error al generar reporte: {e}"
 

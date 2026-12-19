@@ -1065,7 +1065,18 @@ INSTRUCCIONES:
                         messages   = mensajes_api
                     )
 
-                    texto_respuesta = respuesta.content[0].text
+                    # Extraer únicamente los bloques de texto de la respuesta
+                    bloques_texto = [
+                        bloque.text
+                        for bloque in respuesta.content
+                        if getattr(bloque, "type", None) == "text"
+                    ]
+
+                    texto_respuesta = "\n".join(bloques_texto).strip()
+
+                    if not texto_respuesta:
+                        raise ValueError("Claude no devolvió contenido de texto.")
+
                     st.write(texto_respuesta)
 
                     st.session_state.chat_history.append({

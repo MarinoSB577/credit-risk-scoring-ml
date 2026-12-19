@@ -47,7 +47,243 @@ from .schemas import (
     evaluar_pausa,
 )
 from .crm_tools import consultar_cliente
+from datetime import timezone
 
+
+# ---------------------------------------------------------------------------
+# Gestión de acciones pendientes de aprobación
+# ---------------------------------------------------------------------------
+
+def _guardar_accion_pendiente(
+    cliente_id: str,
+    tool_name: str,
+    argumentos: dict,
+    razonamiento: str = "",
+) -> str:
+    """Guarda una acción propuesta sin ejecutarla."""
+
+    herramientas_permitidas = {tool.name for tool in TOOLS_AGENTE}
+
+    if tool_name not in herramientas_permitidas:
+        raise ValueError(f"Herramienta no permitida: {tool_name}")
+
+    accion_id = str(uuid.uuid4())
+    ahora = datetime.now().isoformat()
+
+    con = sqlite3.connect(get_db_path())
+    try:
+        con.execute(
+            """
+            INSERT INTO acciones_pendientes (
+                id_accion,
+                cliente_id,
+                tool_name,
+                args_json,
+                razonamiento,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (
+                accion_id,
+                cliente_id,
+                tool_name,
+                json.dumps(argumentos, ensure_ascii=False),
+                razonamiento,
+                ahora,
+                ahora,
+            ),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+    return accion_id
+
+
+def aprobar_accion_pendiente(accion_id: str) -> dict:
+    """
+    Aprueba y ejecuta exactamente la herramienta y argumentos almacenados.
+    No vuelve a consultar al LLM.
+    """
+
+    con = sqlite3.connect(get_db_path())
+    con.row_factory = sqlite3.Row
+
+    try:
+        # Reclamar la acción de forma atómica para impedir doble ejecución.
+        ahora = datetime.now().isoformat()
+
+        con.execute("BEGIN IMMEDIATE")
+
+        accion = con.execute(
+            """
+            SELECT *
+            FROM acciones_pendientes
+            WHERE id_accion = ?
+            """,
+            (accion_id,),
+        ).fetchone()
+
+        if accion is None:
+            con.rollback()
+            return {"ok": False, "mensaje": "Acción pendiente no encontrada."}
+
+        if accion["status"] != "pending":
+            con.rollback()
+            return {
+                "ok": False,
+                "mensaje": f"La acción ya no está pendiente. Estado: {accion['status']}",
+            }
+
+        cur = con.execute(
+            """
+            UPDATE acciones_pendientes
+            SET status = 'executing', updated_at = ?
+            WHERE id_accion = ? AND status = 'pending'
+            """,
+            (ahora, accion_id),
+        )
+
+        if cur.rowcount != 1:
+            con.rollback()
+            return {"ok": False, "mensaje": "No fue posible reclamar la acción."}
+
+        tool_name = accion["tool_name"]
+        argumentos = json.loads(accion["args_json"])
+        cliente_id = accion["cliente_id"]
+
+        con.commit()
+
+    finally:
+        con.close()
+
+    try:
+        # Validar nuevamente la herramienta antes de ejecutarla.
+        tool_map = {tool.name: tool for tool in TOOLS_AGENTE}
+
+        if tool_name not in tool_map:
+            raise ValueError(f"Herramienta no permitida: {tool_name}")
+
+        # Impedir que los argumentos almacenados cambien de cliente.
+        if argumentos.get("cliente_id") != cliente_id:
+            raise ValueError("Los argumentos no corresponden al cliente de la acción.")
+
+        resultado = tool_map[tool_name].invoke(argumentos)
+
+        resultado_dict = (
+            resultado if isinstance(resultado, dict)
+            else {"ok": True, "mensaje": str(resultado)}
+        )
+
+        status_final = "executed" if resultado_dict.get("ok") else "failed"
+
+        con = sqlite3.connect(get_db_path())
+        try:
+            con.execute(
+                """
+                UPDATE acciones_pendientes
+                SET status = ?, result_json = ?, error = NULL, updated_at = ?
+                WHERE id_accion = ? AND status = 'executing'
+                """,
+                (
+                    status_final,
+                    json.dumps(resultado_dict, ensure_ascii=False, default=str),
+                    datetime.now().isoformat(),
+                    accion_id,
+                ),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        return {
+            "ok": resultado_dict.get("ok", False),
+            "mensaje": resultado_dict.get("mensaje", ""),
+            "accion_id": accion_id,
+            "status": status_final,
+            "resultado": resultado_dict,
+        }
+
+    except Exception as exc:
+        con = sqlite3.connect(get_db_path())
+        try:
+            con.execute(
+                """
+                UPDATE acciones_pendientes
+                SET status = 'failed', error = ?, updated_at = ?
+                WHERE id_accion = ? AND status = 'executing'
+                """,
+                (str(exc), datetime.now().isoformat(), accion_id),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        return {
+            "ok": False,
+            "mensaje": f"Error al ejecutar la acción aprobada: {exc}",
+            "accion_id": accion_id,
+            "status": "failed",
+        }
+
+
+def cancelar_accion_pendiente(accion_id: str) -> dict:
+    """Cancela una acción sin ejecutarla."""
+
+    con = sqlite3.connect(get_db_path())
+    try:
+        cur = con.execute(
+            """
+            UPDATE acciones_pendientes
+            SET status = 'cancelled', updated_at = ?
+            WHERE id_accion = ? AND status = 'pending'
+            """,
+            (datetime.now().isoformat(), accion_id),
+        )
+        con.commit()
+
+        if cur.rowcount == 1:
+            return {"ok": True, "mensaje": "Acción cancelada."}
+
+        return {
+            "ok": False,
+            "mensaje": "La acción no existe o ya no está pendiente.",
+        }
+    finally:
+        con.close()
+
+
+def listar_acciones_pendientes(cliente_id: Optional[str] = None) -> list:
+    """Consulta acciones que esperan aprobación."""
+
+    con = sqlite3.connect(get_db_path())
+    con.row_factory = sqlite3.Row
+
+    try:
+        if cliente_id:
+            filas = con.execute(
+                """
+                SELECT * FROM acciones_pendientes
+                WHERE status = 'pending' AND cliente_id = ?
+                ORDER BY created_at DESC
+                """,
+                (cliente_id,),
+            ).fetchall()
+        else:
+            filas = con.execute(
+                """
+                SELECT * FROM acciones_pendientes
+                WHERE status = 'pending'
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+
+        return [dict(fila) for fila in filas]
+    finally:
+        con.close()
 
 # ---------------------------------------------------------------------------
 # Configuración
@@ -106,6 +342,7 @@ def _consultar_rag_cobranza(query: str, n_resultados: int = 3) -> List[str]:
         return []
 
 
+
 # ---------------------------------------------------------------------------
 # Estado del grafo
 # ---------------------------------------------------------------------------
@@ -117,19 +354,23 @@ class EstadoCobranza(TypedDict):
     Convenciones:
       - Campos Optional empiezan en None y se pueblan a medida que avanza el grafo.
       - historial_tools usa Annotated + operator.add para acumulación automática.
-      - requiere_confirmacion: si True en modo autónomo, Tab 6 debe pedir aprobación
-        antes de invocar el grafo (el grafo no verifica esto internamente).
+      - requiere_confirmacion: si True en modo autónomo, el grafo detiene
+        la ejecución antes de invocar cualquier herramienta de escritura.
+      - id_accion_pendiente: identificador de la acción guardada en SQLite.
+      - pendiente_aprobacion: indica si existe una acción esperando autorización.
       - error: cualquier nodo puede escribir aquí; el router lo detecta y desvía.
     """
-    cliente_id:            str
-    contexto_resumen:      Optional[ClienteContextResumen]
-    evaluacion:            Optional[EvaluacionRiesgo]
-    tool_call:             Optional[dict]            # {"name": str, "args": dict, "id": str}
-    resultado_tool:        Optional[dict]            # output de la tool ejecutada
-    historial_tools:       Annotated[List[dict], operator.add]  # acumulativo en sesión
-    error:                 Optional[str]
-    requiere_confirmacion: bool
-    modo_autonomo:         bool
+    cliente_id:             str
+    contexto_resumen:       Optional[ClienteContextResumen]
+    evaluacion:             Optional[EvaluacionRiesgo]
+    tool_call:              Optional[dict]
+    resultado_tool:         Optional[dict]
+    historial_tools:        Annotated[List[dict], operator.add]
+    error:                  Optional[str]
+    requiere_confirmacion:  bool
+    modo_autonomo:          bool
+    id_accion_pendiente:    Optional[str]
+    pendiente_aprobacion:   bool
 
 
 # ---------------------------------------------------------------------------
@@ -507,8 +748,14 @@ def _route_evaluar_riesgo(state: EstadoCobranza) -> str:
 def _route_decidir_accion(state: EstadoCobranza) -> str:
     if state.get("error"):
         return "registrar_error"
+
     if state.get("tool_call") is None:
-        return END           # sin acción procedente — termina limpiamente
+        return END
+
+    # Barrera de seguridad: detener acciones que requieren aprobación.
+    if state.get("requiere_confirmacion", False):
+        return END
+
     return "ejecutar_accion"
 
 
@@ -593,6 +840,8 @@ class ResultadoAgente:
         self.urgencia:              str            = evaluacion.urgencia if evaluacion else ""
         self.razonamiento:          str            = evaluacion.razonamiento if evaluacion else ""
         self.requiere_confirmacion: bool           = estado_final.get("requiere_confirmacion", False)
+        self.id_accion_pendiente:   Optional[str]  = estado_final.get("id_accion_pendiente")
+        self.pendiente_aprobacion:  bool           = estado_final.get("pendiente_aprobacion", False)
         self.error:                 Optional[str]  = estado_final.get("error")
         self.historial_tools:       List[dict]     = estado_final.get("historial_tools", [])
 
@@ -606,6 +855,8 @@ class ResultadoAgente:
             "urgencia":              self.urgencia,
             "razonamiento":          self.razonamiento,
             "requiere_confirmacion": self.requiere_confirmacion,
+            "id_accion_pendiente":   self.id_accion_pendiente,
+            "pendiente_aprobacion":  self.pendiente_aprobacion,
             "error":                 self.error,
             "historial_tools":       self.historial_tools,
         }
@@ -622,34 +873,69 @@ def ejecutar_agente(
     cliente_id: str,
     modo_autonomo: bool = False,
 ) -> ResultadoAgente:
+
+    
     """
     Ejecuta el grafo de cobranza para un cliente.
 
-    En modo_autonomo=True, el grafo ejecuta la acción directamente.
-    Si requiere_confirmacion=True en el resultado, Tab 6 debe pedir aprobación
-    al usuario antes de llamar a esta función — la verificación es responsabilidad
-    de la capa de presentación, no del grafo.
+    En modo_autonomo=True, evalúa las reglas de pausa antes de ejecutar
+    la acción propuesta. Si alguna regla se activa, el grafo se detiene
+    y la acción se guarda en SQLite con estado pendiente de aprobación.
+
+    La aprobación posterior ejecuta directamente la herramienta y los
+    argumentos almacenados, sin volver a consultar al LLM.
 
     Args:
         cliente_id:    ID del cliente en el CRM (ej. "CLI006").
-        modo_autonomo: Si True, el agente actúa sin aprobación por acción.
+        modo_autonomo: Si True, aplica las reglas de pausa y autorización.
 
     Returns:
-        ResultadoAgente con la acción tomada, el resultado y el razonamiento.
+        ResultadoAgente con la acción propuesta o ejecutada,
+        su resultado y el razonamiento correspondiente.
     """
+
+    
     estado_inicial: EstadoCobranza = {
-        "cliente_id":            cliente_id,
-        "contexto_resumen":      None,
-        "evaluacion":            None,
-        "tool_call":             None,
-        "resultado_tool":        None,
-        "historial_tools":       [],
-        "error":                 None,
-        "requiere_confirmacion": False,
-        "modo_autonomo":         modo_autonomo,
+        "cliente_id":             cliente_id,
+        "contexto_resumen":       None,
+        "evaluacion":             None,
+        "tool_call":              None,
+        "resultado_tool":         None,
+        "historial_tools":        [],
+        "error":                  None,
+        "requiere_confirmacion":  False,
+        "modo_autonomo":          modo_autonomo,
+        "id_accion_pendiente":    None,
+        "pendiente_aprobacion":   False,
     }
 
+
     estado_final = grafo_cobranza.invoke(estado_inicial)
+
+    # Si el grafo se detuvo por una regla de pausa, guardar la acción propuesta.
+    if (
+        estado_final.get("requiere_confirmacion", False)
+        and estado_final.get("tool_call")
+    ):
+        tc = estado_final["tool_call"]
+
+        accion_id = _guardar_accion_pendiente(
+            cliente_id=cliente_id,
+            tool_name=tc["name"],
+            argumentos=tc["args"],
+            razonamiento=(
+                estado_final["evaluacion"].razonamiento
+                if estado_final.get("evaluacion")
+                else ""
+            ),
+        )
+
+        estado_final["id_accion_pendiente"] = accion_id
+        estado_final["pendiente_aprobacion"] = True
+    else:
+        estado_final["id_accion_pendiente"] = None
+        estado_final["pendiente_aprobacion"] = False
+
     return ResultadoAgente(estado_final)
 
 
